@@ -146,12 +146,13 @@ button { font-family: inherit; color: inherit; }
 .btn.go:hover { background: var(--blue); border-color: var(--blue); color: #fff; }
 .btn svg { flex: none; }
 
-.pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; border-top: 1px solid var(--soft); padding-top: 10px; }
-.pager span { font-size: 13px; color: var(--mute); }
-.pager .nav { display: flex; }
-.pager .nav button { min-width: 44px; height: 40px; border: 2px solid var(--rule); background: var(--paper); cursor: pointer; font-weight: 700; font-size: 13px; padding: 0 10px; }
-.pager .nav button + button { border-left: 0; }
-.pager .nav button:disabled { opacity: .35; cursor: default; }
+.chips { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; overflow-x: auto; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chips .eyebrow { margin-right: 2px; white-space: nowrap; }
+.chip { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 9px; border: 2px solid var(--rule); background: var(--paper); cursor: pointer; font: 500 13px/1 var(--font-body); }
+.chip b { font: 700 14px/1 var(--font-display); }
+.chip[aria-pressed="true"] { background: var(--green); border-color: var(--green); color: #fff; }
+.facts b.free { color: var(--green); font-weight: 700; }
 
 .warn { margin-top: 12px; background: var(--yellow); color: var(--on-yellow); border: 2px solid var(--ink); padding: 8px 10px; font-size: 13px; line-height: 1.45; }
 .warn summary { cursor: pointer; font-weight: 700; list-style: none; }
@@ -168,7 +169,7 @@ button { font-family: inherit; color: inherit; }
 .sg span { display: block; font-size: 11.5px; line-height: 1.35; padding: 0 3px; }
 .warn .rule { margin-top: 8px; font-size: 12.5px; }
 
-.start h2 { margin: 2px 0 6px; font: 700 26px/1.2 var(--font-body); text-wrap: balance; }
+.start h2 { margin: 2px 0 6px; font: 700 26px/1.2 var(--font-body); text-wrap: balance; word-break: keep-all; }
 .start p { margin: 0 0 12px; color: var(--mute); font-size: 14px; }
 .start .btn { width: 100%; }
 .start .or { margin-top: 10px; font-size: 13px; color: var(--mute); }
@@ -229,6 +230,7 @@ button { font-family: inherit; color: inherit; }
   const ROUTER = 'https://routing.openstreetmap.de/';
   const TOP_N = 5;            // spots offered
   const CHECK_N = 8;          // nearest by straight line, then ranked by real walking route
+  const FAR_SEC = 25 * 60;    // a "nearby" spot further than this on foot is not worth offering first
   const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   const wide = matchMedia('(min-width: 900px)');
 
@@ -473,7 +475,8 @@ button { font-family: inherit; color: inherit; }
   function syncSheet() { document.documentElement.style.setProperty('--sheet-h', sheetH() + 'px'); }
   function fitPts(pts, maxZoom) {
     if (!pts.length) return;
-    const top = wide.matches ? 20 : ($('sugg').hidden ? 80 : 80);
+    // keep the P marker (40px + ring) clear of the floating search bar
+    const top = wide.matches ? 20 : Math.round(document.querySelector('.field').getBoundingClientRect().bottom) + 36;
     const pad = { paddingTopLeft: [24, top], paddingBottomRight: [70, sheetH() + 24], maxZoom: maxZoom || 18, animate: !reduceMotion() };
     if (pts.length === 1) map.setView(pts[0], 17, { animate: !reduceMotion() });
     else map.fitBounds(L.latLngBounds(pts), pad);
@@ -567,7 +570,7 @@ button { font-family: inherit; color: inherit; }
     }
     cands.sort((a, b) => a.d - b.d);
     const near = cands.slice(0, CHECK_N);
-    st.busy = true; st.spots = []; st.sel = 0; st.drive = null;
+    st.busy = true; st.spots = []; st.sel = 0; st.drive = null; st.farOk = false;
     render(); drawScene();
     // rank the nearest few by the real walking route (a river or rail line can make a near spot far)
     await Promise.all(near.map((c) => route('foot', c.n, st.place, sig).then((r) => { c.walk = r; }).catch(() => {})));
@@ -617,7 +620,12 @@ button { font-family: inherit; color: inherit; }
   }
 
   /* ---------- the card ---------- */
-  const signText = (z) => '평일 ' + z.h.replace('-', '–') + ' · ' + z.m + '분 ' + z.f + '엔 (' + (z.t ? '파킹 미터' : '파킹 티켓') + ')';
+  // r: 0 = runs every day, 1 = Mon–Sat (日曜・休日を除く), 2 = Mon–Fri (土・日曜、休日を除く)
+  const paidDays = (z) => z.r === 2 ? '평일' : z.r === 1 ? '월~토' : '매일';
+  const signText = (z) => paidDays(z) + ' ' + z.h.replace('-', '–') + ' · ' + z.m + '분 ' + z.f + '엔 (' + (z.t ? '파킹 미터' : '파킹 티켓') + ')';
+  const freeText = (d) => d.kind === 'newyear' ? d.text + ' 무료 · 연초라 미터가 쉬어요'
+    : d.kind === 'sat' ? d.text + ' 무료 · 토요일에 쉬는 구간이에요'
+    : d.text + ' 무료 · 휴일이라 미터가 쉬어요';
   function render() {
     const body = $('body');
     body.textContent = '';
@@ -651,7 +659,45 @@ button { font-family: inherit; color: inherit; }
 
     const walkT = s.walk ? s.walk.duration : walkSecGuess(s.d);
     const walkD = s.walk ? s.walk.distance : s.d;
-    body.append(el('p', 'eyebrow', st.sel === 0 ? '가장 좋은 무료 스폿' : (st.sel + 1) + '번째 스폿'));
+    if (walkT > FAR_SEC && !st.farOk) {
+      // nothing usable nearby (typical on Saturdays): say so instead of offering a 2-hour walk
+      const box = el('div', 'start');
+      box.append(el('p', 'eyebrow', st.place.label),
+        el('h2', '', '이 날은 근처에 무료 구간이 없어요'),
+        el('p', '', '가장 가까운 곳도 걸어서 ' + fmtMin(walkT) + '(' + fmtD(walkD) + ')이에요.'));
+      if (st.day.kind === 'sat' || st.day.kind === 'weekday') {
+        const nx = nextFreeDay(st.day.s);
+        const g = el('button', 'btn go', nx.text + (nx.hol ? ' ' + nx.hol : '') + ' 기준으로 찾기');
+        g.type = 'button';
+        g.addEventListener('click', () => setDay(nx.s));
+        box.append(g);
+      }
+      const anyway = el('button', 'btn', '그래도 가장 가까운 곳 보기');
+      anyway.type = 'button';
+      anyway.style.marginTop = '8px';
+      anyway.addEventListener('click', () => { st.farOk = true; render(); });
+      box.append(anyway);
+      body.append(box);
+      return syncSheet();
+    }
+    if (st.spots.length > 1) {
+      // every candidate at a glance: one tap to compare, no paging
+      const chips = el('div', 'chips');
+      chips.setAttribute('role', 'group');
+      chips.setAttribute('aria-label', '무료 스폿 고르기');
+      chips.append(el('span', 'eyebrow', '스폿'));
+      st.spots.forEach((o, i) => {
+        const t = o.walk ? o.walk.duration : walkSecGuess(o.d);
+        const c = el('button', 'chip');
+        c.type = 'button';
+        c.setAttribute('aria-pressed', String(i === st.sel));
+        c.setAttribute('aria-label', (i + 1) + '번 스폿, 걸어서 ' + fmtMin(t) + (i === 0 ? ', 가장 가까움' : ''));
+        c.append(el('b', '', String(i + 1)), el('span', '', fmtMin(t)));
+        c.addEventListener('click', () => select(i, true));
+        chips.append(c);
+      });
+      body.append(chips);
+    } else body.append(el('p', 'eyebrow', '가장 좋은 무료 스폿'));
     const hero = el('p', 'hero');
     hero.append(el('b', '', '걸어서 ' + fmtMin(walkT)), el('span', '', fmtD(walkD) + (s.walk ? '' : ' (직선)')));
     body.append(hero);
@@ -672,7 +718,7 @@ button { font-family: inherit; color: inherit; }
         fact('car', [b]);
       }
     }
-    fact('sign', [el('small', '', '현장 표지: ' + signText(s.z) + (s.z.g ? ' · 화물차 전용 칸 있음' : ''))]);
+    fact('sign', [el('b', 'free', freeText(st.day)), el('br'), el('small', '', '요금 받는 때: ' + signText(s.z) + (s.z.g ? ' · 화물차 전용 칸 있음' : ''))]);
     body.append(facts);
 
     const acts = el('div', 'acts');
@@ -684,15 +730,6 @@ button { font-family: inherit; color: inherit; }
     body.append(acts);
 
     const more = el('div', 'more-body');
-    const pager = el('div', 'pager');
-    pager.append(el('span', '', '다른 스폿 ' + (st.sel + 1) + ' / ' + st.spots.length));
-    const nav = el('div', 'nav');
-    const pb = el('button', '', '◀ 이전'); pb.type = 'button'; pb.disabled = st.sel <= 0; pb.addEventListener('click', () => select(st.sel - 1, true));
-    const nb = el('button', '', '다음 ▶'); nb.type = 'button'; nb.disabled = st.sel >= st.spots.length - 1; nb.addEventListener('click', () => select(st.sel + 1, true));
-    nav.append(pb, nb);
-    pager.append(nav);
-    more.append(pager);
-
     more.append(signGuide());
     const cr = el('p', 'credits');
     cr.innerHTML = '주차 구간: 경시청 <a href="https://parking-meter.jp/" target="_blank" rel="noopener noreferrer">時間制限駐車区間 案内地図</a>(2026-11-23 받음). 지도: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener noreferrer">地理院タイル</a>. 경로: <a href="https://routing.openstreetmap.de/" target="_blank" rel="noopener noreferrer">FOSSGIS OSRM</a>, © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>. 장소: Wikidata, Nominatim, 국토지리원.';
